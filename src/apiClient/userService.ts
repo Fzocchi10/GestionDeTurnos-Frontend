@@ -4,7 +4,7 @@ import apiClient from "./appClient";
 export const AuthService = {
     login: async (email: string, contrasenia: string): Promise<string> => {
         try {
-        const response = await apiClient.post(LOGIN_URL, { email: email, contrasenia: contrasenia });
+        const response = await apiClient.post('/', { email: email, contrasenia: contrasenia });
         const accessToken = response?.data?.token;
         return accessToken;
 
