@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Alert,
   Box,
   Button,
   Container,
@@ -13,21 +14,32 @@ import {
 } from "@mui/icons-material";
 
 import { useNavigate } from "react-router-dom";
+import { userService } from "../apiClient/userService";
+import { useAuth } from "../context/AuthProvider";
 
 export default function Login() {
   const navigate = useNavigate();
+  const {login} = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword,] = useState(false);
+  const [success, setSuccess] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    // Aquí integrarás tu servicio de autenticación.
-    // Ejemplo: await authService.login(email, password);
+    try {
+      const response = await userService.login(email, password);
+      login(response);
+      setSuccess(true);
+    } catch (err) {
+      <Alert severity="error">Credenciales inválidas o error de conexión.</Alert>
+    } 
 
-    navigate("/");
+    if(success){
+      navigate("/home");
+    }
   };
 
   return (

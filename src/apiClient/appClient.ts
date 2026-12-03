@@ -11,7 +11,7 @@ apiClient.interceptors.request.use(
     const token = sessionStorage.getItem("Token");
 
     // Excluimos las peticiones de login(/generarToken) y registro para no enviar headers de autorizacion invalidos/caducados
-    if (token && (!config.url?.includes('/') && !config.url?.includes('/generarToken'))) {
+    if (token && (!config.url?.includes('/') && !config.url?.includes('/login/generateToken'))) {
       config.headers.Authorization = `Bearer ${token}`;
     }
 

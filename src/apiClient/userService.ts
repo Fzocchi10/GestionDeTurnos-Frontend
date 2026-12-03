@@ -1,10 +1,10 @@
 import axios from "axios";
 import apiClient from "./appClient";
 
-export const AuthService = {
-    login: async (email: string, contrasenia: string): Promise<string> => {
+export const userService = {
+    login: async (username: string, password: string): Promise<string> => {
         try {
-        const response = await apiClient.post('/', { email: email, contrasenia: contrasenia });
+        const response = await apiClient.post('/login/generateToken', { username: username, password: password });
         const accessToken = response?.data?.token;
         return accessToken;
 
