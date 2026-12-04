@@ -25,6 +25,8 @@ import {
   Add,
   AccessTime,
 } from "@mui/icons-material";
+import { useAuth } from "../context/AuthProvider";
+import { useNavigate } from "react-router-dom";
 
 const drawerWidth = 240;
 
@@ -37,6 +39,9 @@ const menuItems = [
 ];
 
 export default function Home() {
+  const { user, logout } = useAuth(); // Aquí puedes usar tu hook de autenticación si es necesario
+    const navigate = useNavigate();
+
   const stats = [
     {
       title: "Turnos de hoy",
@@ -145,7 +150,10 @@ export default function Home() {
         <Box sx={{ flexGrow: 1 }} />
 
         <List sx={{ px: 1 }}>
-          <ListItemButton sx={{ borderRadius: 2 }}>
+          <ListItemButton sx={{ borderRadius: 2 }} onClick={() => {
+            logout();
+            navigate("/");
+          }}>
             <ListItemIcon>
               <Logout />
             </ListItemIcon>
@@ -176,7 +184,7 @@ export default function Home() {
                 Administrador
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                admin@clinica.com
+                {user?.username || "Usuario"}
               </Typography>
             </Box>
 
