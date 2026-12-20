@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import {
   Alert,
   Box,
@@ -6,12 +6,10 @@ import {
   Container,
   Paper,
   TextField,
-  Typography
+  Typography,
 } from "@mui/material";
 
-import {
-  MedicalServices
-} from "@mui/icons-material";
+import { MedicalServices } from "@mui/icons-material";
 
 import { useNavigate } from "react-router-dom";
 import { userService } from "../apiClient/userService";
@@ -19,26 +17,31 @@ import { useAuth } from "../context/AuthProvider";
 
 export default function Login() {
   const navigate = useNavigate();
-  const {login} = useAuth();
+  const { login } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [showPassword,] = useState(false);
-  const [success, setSuccess] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setError(null);
+    setIsSubmitting(true);
 
     try {
-      const response = await userService.login(email, password);
+      const response = await userService.login(email, password);    
       login(response);
-      setSuccess(true);
+      navigate("/home", { replace: true });
     } catch (err) {
-      <Alert severity="error">Credenciales inválidas o error de conexión.</Alert>
-    } 
-
-    if(success){
-      navigate("/home");
+        setError(
+        err instanceof Error
+          ? err.message
+          : "Credenciales inválidas o error de conexión."
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -63,7 +66,7 @@ export default function Login() {
             borderRadius: 3,
           }}
         >
-          <Box sx={{textAlign:"center", mb:4}}>
+          <Box sx={{ textAlign: "center", mb: 4 }}>
             <Box
               sx={{
                 width: 65,
@@ -81,24 +84,23 @@ export default function Login() {
               <MedicalServices sx={{ fontSize: 38 }} />
             </Box>
 
-            <Typography
-                variant="h5"
-                sx={{ fontWeight: 700 }}
-                >
-                Clínica Salud
+            <Typography variant="h5" sx={{ fontWeight: 700 }}>
+              Clínica Salud
             </Typography>
 
-            <Typography
-                color="text.secondary"
-                sx={{ mt: 1 }}
-                >
-                Sistema de gestión de turnos
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              Sistema de gestión de turnos
             </Typography>
           </Box>
 
+          {error && (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              {error}
+            </Alert>
+          )}
+
           <Box component="form" onSubmit={handleSubmit}>
-            <Typography 
-                sx={{fontWeight:600,mb:1}}>
+            <Typography sx={{ fontWeight: 600, mb: 1 }}>
               Correo electrónico
             </Typography>
 
@@ -112,30 +114,21 @@ export default function Login() {
               margin="dense"
             />
 
-            <Typography 
-                sx={{
-                    fontWeight:600,
-                    mt:2,
-                    mb:1
-                }}>
+            <Typography sx={{ fontWeight: 600, mt: 2, mb: 1 }}>
               Contraseña
             </Typography>
 
             <TextField
               fullWidth
               placeholder="Ingresá tu contraseña"
-              type={showPassword ? "text" : "password"}
+              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
               margin="dense"
             />
 
-            <Box 
-                sx={{
-                    textAlign:"right", 
-                    mt:1, 
-                    mb:3}}>
+            <Box sx={{ textAlign: "right", mt: 1, mb: 3 }}>
               <Typography
                 variant="body2"
                 color="primary"
@@ -150,21 +143,21 @@ export default function Login() {
               fullWidth
               variant="contained"
               size="large"
+              disabled={isSubmitting}
               sx={{ py: 1.5 }}
             >
-              Iniciar sesión
+              {isSubmitting ? "Ingresando..." : "Iniciar sesión"}
             </Button>
           </Box>
 
           <Typography
+            variant="caption"
+            color="text.secondary"
             sx={{
-                textAlign:"center",
-                variant:"caption",
-                color:"text.secondary",
-                display:"block",
-                mt:4
+              textAlign: "center",
+              display: "block",
+              mt: 4,
             }}
-            
           >
             © 2026 Clínica Salud. Todos los derechos reservados.
           </Typography>
