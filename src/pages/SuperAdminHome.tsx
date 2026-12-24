@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Box,
@@ -6,6 +6,7 @@ import {
   Card,
   CardContent,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -32,84 +33,136 @@ import {
 import {
   Add,
   Apartment,
-  CalendarMonth,
+  Block,
   CheckCircle,
   Dashboard,
   Delete,
   Edit,
-  MedicalServices,
+  Refresh,
   Search,
 } from "@mui/icons-material";
 import DashboardLayout, { type NavItem } from "../components/DashboardLayout";
 import StatCard from "../components/StatCard";
-import { INITIAL_ORGANIZATIONS } from "../data/mockData";
-import type { Organization } from "../types/domain";
+import { adminService } from "../apiClient/adminService";
+import type {
+  Organization,
+  OrganizationCreate,
+  OrganizationUpdate,
+} from "../model/Organization";
+import type { BusinessType } from "../model/types/types";
 
 const menuItems: NavItem[] = [
   { id: "overview", label: "Resumen global", icon: <Dashboard /> },
   { id: "organizations", label: "Organizaciones", icon: <Apartment /> },
 ];
 
+const BUSINESS_TYPE_LABELS: Record<BusinessType, string> = {
+  CLINIC: "Clínica",
+  INDEPENDENT: "Independiente",
+};
+
 interface OrgFormState {
   name: string;
-  category: string;
-  address: string;
-  phone: string;
-  email: string;
-  status: "ACTIVE" | "INACTIVE";
-  specialtiesText: string;
+  businessType: BusinessType;
+  username: string;
+  password: string;
+  role: string;
+  status: boolean;
 }
 
 const emptyForm: OrgFormState = {
   name: "",
-  category: "",
-  address: "",
-  phone: "",
-  email: "",
-  status: "ACTIVE",
-  specialtiesText: "",
+  businessType: "CLINIC",
+  username: "",
+  password: "",
+  role: "ADMIN",
+  status: true,
 };
+
+interface SnackbarState {
+  message: string;
+  severity: "success" | "error";
+}
+
+function formatDate(rawDate?: string): string {
+  if (!rawDate) return "—";
+  const parsed = new Date(rawDate);
+  if (Number.isNaN(parsed.getTime())) return rawDate;
+  return parsed.toLocaleDateString("es-AR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
 
 export default function SuperAdminHome() {
   const [activeSection, setActiveSection] = useState("organizations");
-  const [organizations, setOrganizations] = useState<Organization[]>(
-    INITIAL_ORGANIZATIONS
-  );
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "INACTIVE">(
-    "ALL"
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    "ALL" | "ACTIVE" | "INACTIVE"
+  >("ALL");
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
   const [form, setForm] = useState<OrgFormState>(emptyForm);
 
   const [orgToDelete, setOrgToDelete] = useState<Organization | null>(null);
-  const [snackbar, setSnackbar] = useState<string | null>(null);
+  const [snackbar, setSnackbar] = useState<SnackbarState | null>(null);
+
+  const showMessage = useCallback(
+    (message: string, severity: "success" | "error" = "success") => {
+      setSnackbar({ message, severity });
+    },
+    []
+  );
+
+  const getOrganizations = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const response = await adminService.getAllOrganizations();
+      setOrganizations(Array.isArray(response) ? response : []);
+    } catch (err) {
+      showMessage(
+        err instanceof Error
+          ? err.message
+          : "Error al cargar las organizaciones.",
+        "error"
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [showMessage]);
+
+  useEffect(() => {
+    void getOrganizations();
+  }, [getOrganizations]);
 
   const filteredOrgs = useMemo(() => {
     const query = search.trim().toLowerCase();
     return organizations.filter((org) => {
       const matchesStatus =
-        statusFilter === "ALL" || org.status === statusFilter;
+        statusFilter === "ALL" ||
+        (statusFilter === "ACTIVE" ? org.status : !org.status);
       const matchesQuery =
         !query ||
-        org.name.toLowerCase().includes(query) ||
-        org.category.toLowerCase().includes(query) ||
-        org.email.toLowerCase().includes(query);
+        org.name?.toLowerCase().includes(query) ||
+        org.username?.toLowerCase().includes(query) ||
+        org.businessType?.toLowerCase().includes(query);
       return matchesStatus && matchesQuery;
     });
   }, [organizations, search, statusFilter]);
 
-  const activeCount = organizations.filter((o) => o.status === "ACTIVE").length;
-  const totalProfessionals = organizations.reduce(
-    (sum, o) => sum + o.professionalsCount,
-    0
+  const activeCount = useMemo(
+    () => organizations.filter((o) => o.status).length,
+    [organizations]
   );
-  const totalAppointmentsToday = organizations.reduce(
-    (sum, o) => sum + o.appointmentsToday,
-    0
-  );
+  const inactiveCount = organizations.length - activeCount;
 
   const openCreateDialog = () => {
     setEditingOrg(null);
@@ -121,82 +174,117 @@ export default function SuperAdminHome() {
     setEditingOrg(org);
     setForm({
       name: org.name,
-      category: org.category,
-      address: org.address,
-      phone: org.phone,
-      email: org.email,
+      businessType: org.businessType,
+      username: org.username ?? "",
+      password: "",
+      role: "ADMIN",
       status: org.status,
-      specialtiesText: org.specialties.join(", "),
     });
     setFormOpen(true);
   };
 
-  const handleSaveOrganization = () => {
+  const isCreateValid =
+    form.name.trim().length > 0 &&
+    form.username.trim().length > 0 &&
+    form.password.trim().length > 0 &&
+    form.role.trim().length > 0;
+
+  const isEditValid = form.name.trim().length > 0;
+
+  const handleSaveOrganization = async () => {
     const trimmedName = form.name.trim();
     if (!trimmedName) return;
 
-    const specialties = form.specialtiesText
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    setIsSaving(true);
+    try {
+      if (editingOrg) {
+        const payload: OrganizationUpdate = {
+          name: trimmedName,
+          businessType: form.businessType,
+          status: form.status,
+          username: form.username.trim() || undefined,
+        };
+        await adminService.updateOrganization(editingOrg.id, payload);
+        showMessage(`Organización "${trimmedName}" actualizada.`);
+      } else {
+        const payload: OrganizationCreate = {
+          name: trimmedName,
+          businessType: form.businessType,
+          username: form.username.trim(),
+          password: form.password,
+          role: form.role,
+        };
+        await adminService.createOrganization(payload);
+        showMessage(`Organización "${trimmedName}" creada correctamente.`);
+      }
 
-    if (editingOrg) {
+      setFormOpen(false);
+      setEditingOrg(null);
+      setForm(emptyForm);
+      await getOrganizations();
+    } catch (err) {
+      showMessage(
+        err instanceof Error
+          ? err.message
+          : "No se pudo guardar la organización.",
+        "error"
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleStatus = async (org: Organization) => {
+    const nextStatus = !org.status;
+    setTogglingId(org.id);
+    try {
+      const payload: OrganizationUpdate = {
+        name: org.name,
+        businessType: org.businessType,
+        status: nextStatus,
+        username: org.username,
+      };
+      await adminService.updateOrganization(org.id, payload);
       setOrganizations((prev) =>
-        prev.map((org) =>
-          org.id === editingOrg.id
-            ? {
-                ...org,
-                name: trimmedName,
-                category: form.category.trim() || "General",
-                address: form.address.trim(),
-                phone: form.phone.trim(),
-                email: form.email.trim(),
-                status: form.status,
-                specialties: specialties.length > 0 ? specialties : org.specialties,
-              }
-            : org
+        prev.map((item) =>
+          item.id === org.id ? { ...item, status: nextStatus } : item
         )
       );
-      setSnackbar(`Organización "${trimmedName}" actualizada.`);
-    } else {
-      const newOrg: Organization = {
-        id: `org-${Date.now()}`,
-        name: trimmedName,
-        category: form.category.trim() || "General",
-        address: form.address.trim(),
-        phone: form.phone.trim(),
-        email: form.email.trim(),
-        status: form.status,
-        professionalsCount: 0,
-        appointmentsToday: 0,
-        specialties: specialties.length > 0 ? specialties : ["Atención General"],
-      };
-      setOrganizations((prev) => [newOrg, ...prev]);
-      setSnackbar(`Organización "${trimmedName}" creada correctamente.`);
+      showMessage(
+        `"${org.name}" ahora está ${nextStatus ? "activa" : "inactiva"}.`
+      );
+    } catch (err) {
+      showMessage(
+        err instanceof Error
+          ? err.message
+          : "No se pudo cambiar el estado de la organización.",
+        "error"
+      );
+    } finally {
+      setTogglingId(null);
     }
-
-    setFormOpen(false);
-    setEditingOrg(null);
-    setForm(emptyForm);
   };
 
-  const handleToggleStatus = (org: Organization) => {
-    const nextStatus = org.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
-    setOrganizations((prev) =>
-      prev.map((item) =>
-        item.id === org.id ? { ...item, status: nextStatus } : item
-      )
-    );
-    setSnackbar(
-      `"${org.name}" ahora está ${nextStatus === "ACTIVE" ? "activa" : "inactiva"}.`
-    );
-  };
-
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!orgToDelete) return;
-    setOrganizations((prev) => prev.filter((item) => item.id !== orgToDelete.id));
-    setSnackbar(`Organización "${orgToDelete.name}" eliminada.`);
-    setOrgToDelete(null);
+    setIsDeleting(true);
+    try {
+      await adminService.deleteOrganization(orgToDelete.id);
+      setOrganizations((prev) =>
+        prev.filter((item) => item.id !== orgToDelete.id)
+      );
+      showMessage(`Organización "${orgToDelete.name}" eliminada.`);
+      setOrgToDelete(null);
+    } catch (err) {
+      showMessage(
+        err instanceof Error
+          ? err.message
+          : "No se pudo eliminar la organización.",
+        "error"
+      );
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -212,18 +300,28 @@ export default function SuperAdminHome() {
       subtitle="Administrá el total de organizaciones registradas en la plataforma."
       organizationLabel="Panel Global"
       headerAction={
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={openCreateDialog}
-          sx={{ px: 2.5, py: 1.1 }}
-        >
-          Nueva organización
-        </Button>
+        <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap" }}>
+          <Button
+            variant="outlined"
+            startIcon={<Refresh />}
+            onClick={() => void getOrganizations()}
+            disabled={isLoading}
+          >
+            Actualizar
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<Add />}
+            onClick={openCreateDialog}
+            sx={{ px: 2.5, py: 1.1 }}
+          >
+            Nueva organización
+          </Button>
+        </Box>
       }
     >
       <Grid container spacing={2.5} sx={{ mb: 4 }}>
-        <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, lg: 4 }}>
           <StatCard
             title="Total organizaciones"
             value={organizations.length}
@@ -232,96 +330,106 @@ export default function SuperAdminHome() {
             color="#2563EB"
           />
         </Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, lg: 4 }}>
           <StatCard
             title="Activas"
             value={activeCount}
-            description={`${organizations.length - activeCount} inactivas`}
+            description="Organizaciones habilitadas"
             icon={<CheckCircle />}
             color="#16A34A"
           />
         </Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, lg: 4 }}>
           <StatCard
-            title="Profesionales totales"
-            value={totalProfessionals}
-            description="En todas las sedes"
-            icon={<MedicalServices />}
-            color="#9333EA"
-          />
-        </Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
-          <StatCard
-            title="Turnos hoy"
-            value={totalAppointmentsToday}
-            description="Volumen global del día"
-            icon={<CalendarMonth />}
-            color="#EA580C"
+            title="Inactivas"
+            value={inactiveCount}
+            description="Organizaciones deshabilitadas"
+            icon={<Block />}
+            color="#64748B"
           />
         </Grid>
       </Grid>
 
-      {activeSection === "overview" ? (
-        <Grid container spacing={2.5}>
-          {organizations.map((org) => (
-            <Grid key={org.id} size={{ xs: 12, md: 6 }}>
-              <Card elevation={0} sx={{ border: "1px solid #E2E8F0", height: "100%" }}>
-                <CardContent sx={{ p: 3 }}>
-                  <Box
-                    sx={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "flex-start",
-                      gap: 2,
-                      mb: 1.5,
-                    }}
-                  >
-                    <Box>
-                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                        {org.name}
-                      </Typography>
-                      <Typography variant="body2" color="text.secondary">
-                        {org.category} · {org.address}
-                      </Typography>
+      {isLoading ? (
+        <Card elevation={0} sx={{ border: "1px solid #E2E8F0" }}>
+          <CardContent sx={{ py: 8, textAlign: "center" }}>
+            <CircularProgress size={36} />
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+              Cargando organizaciones...
+            </Typography>
+          </CardContent>
+        </Card>
+      ) : activeSection === "overview" ? (
+        organizations.length === 0 ? (
+          <Card elevation={0} sx={{ border: "1px solid #E2E8F0" }}>
+            <CardContent sx={{ py: 6, textAlign: "center" }}>
+              <Typography color="text.secondary">
+                No hay organizaciones registradas todavía.
+              </Typography>
+            </CardContent>
+          </Card>
+        ) : (
+          <Grid container spacing={2.5}>
+            {organizations.map((org) => (
+              <Grid key={org.id} size={{ xs: 12, md: 6 }}>
+                <Card
+                  elevation={0}
+                  sx={{ border: "1px solid #E2E8F0", height: "100%" }}
+                >
+                  <CardContent sx={{ p: 3 }}>
+                    <Box
+                      sx={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: 2,
+                        mb: 1.5,
+                      }}
+                    >
+                      <Box>
+                        <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                          {org.name}
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {BUSINESS_TYPE_LABELS[org.businessType] ??
+                            org.businessType}
+                          {org.username ? ` · ${org.username}` : ""}
+                        </Typography>
+                      </Box>
+                      <Chip
+                        label={org.status ? "Activa" : "Inactiva"}
+                        color={org.status ? "success" : "default"}
+                        size="small"
+                      />
                     </Box>
-                    <Chip
-                      label={org.status === "ACTIVE" ? "Activa" : "Inactiva"}
-                      color={org.status === "ACTIVE" ? "success" : "default"}
-                      size="small"
-                    />
-                  </Box>
 
-                  <Box sx={{ display: "flex", gap: 3, mt: 2 }}>
-                    <Typography variant="body2" color="text.secondary">
-                      <strong>{org.professionalsCount}</strong> profesionales
+                    <Typography variant="caption" color="text.secondary">
+                      Alta: {formatDate(org.registrationDate)}
                     </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      <strong>{org.appointmentsToday}</strong> turnos hoy
-                    </Typography>
-                  </Box>
 
-                  <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      startIcon={<Edit />}
-                      onClick={() => openEditDialog(org)}
-                    >
-                      Editar
-                    </Button>
-                    <Button
-                      size="small"
-                      color="primary"
-                      onClick={() => setActiveSection("organizations")}
-                    >
-                      Ver en tabla
-                    </Button>
-                  </Box>
-                </CardContent>
-              </Card>
-            </Grid>
-          ))}
-        </Grid>
+                    <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<Edit />}
+                        onClick={() => openEditDialog(org)}
+                      >
+                        Editar
+                      </Button>
+                      <Button
+                        size="small"
+                        color="primary"
+                        onClick={() => setActiveSection("organizations")}
+                      >
+                        Ver en tabla
+                      </Button>
+                    </Box>
+                  </CardContent>
+                </Card>
+              </Grid>
+            ))}
+          </Grid>
+        )
       ) : (
         <Card elevation={0} sx={{ border: "1px solid #E2E8F0" }}>
           <CardContent sx={{ p: 3, pb: 2 }}>
@@ -336,10 +444,10 @@ export default function SuperAdminHome() {
             >
               <TextField
                 size="small"
-                placeholder="Buscar por nombre, rubro o correo..."
+                placeholder="Buscar por nombre, tipo o usuario..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                sx={{ minWidth: { xs: "100%", sm: 300 } }}
+                sx={{ minWidth: { xs: "100%", sm: 320 } }}
                 slotProps={{
                   input: {
                     startAdornment: (
@@ -358,7 +466,9 @@ export default function SuperAdminHome() {
                   value={statusFilter}
                   label="Estado"
                   onChange={(e) =>
-                    setStatusFilter(e.target.value as "ALL" | "ACTIVE" | "INACTIVE")
+                    setStatusFilter(
+                      e.target.value as "ALL" | "ACTIVE" | "INACTIVE"
+                    )
                   }
                 >
                   <MenuItem value="ALL">Todas</MenuItem>
@@ -374,13 +484,11 @@ export default function SuperAdminHome() {
               <TableHead>
                 <TableRow sx={{ bgcolor: "#F8FAFC" }}>
                   <TableCell sx={{ fontWeight: 600 }}>Organización</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>Contacto</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }} align="center">
-                    Profesionales
+                  <TableCell sx={{ fontWeight: 600 }}>Tipo de negocio</TableCell>
+                  <TableCell sx={{ fontWeight: 600 }}>
+                    Usuario administrador
                   </TableCell>
-                  <TableCell sx={{ fontWeight: 600 }} align="center">
-                    Turnos hoy
-                  </TableCell>
+                  <TableCell sx={{ fontWeight: 600 }}>Fecha de alta</TableCell>
                   <TableCell sx={{ fontWeight: 600 }} align="center">
                     Estado
                   </TableCell>
@@ -405,18 +513,19 @@ export default function SuperAdminHome() {
                         <Typography sx={{ fontWeight: 600, fontSize: 14 }}>
                           {org.name}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {org.category} · {org.address}
-                        </Typography>
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2">{org.email}</Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {org.phone}
-                        </Typography>
+                        <Chip
+                          label={
+                            BUSINESS_TYPE_LABELS[org.businessType] ??
+                            org.businessType
+                          }
+                          size="small"
+                          variant="outlined"
+                        />
                       </TableCell>
-                      <TableCell align="center">{org.professionalsCount}</TableCell>
-                      <TableCell align="center">{org.appointmentsToday}</TableCell>
+                      <TableCell>{org.username || "—"}</TableCell>
+                      <TableCell>{formatDate(org.registrationDate)}</TableCell>
                       <TableCell align="center">
                         <Box
                           sx={{
@@ -427,12 +536,13 @@ export default function SuperAdminHome() {
                         >
                           <Switch
                             size="small"
-                            checked={org.status === "ACTIVE"}
-                            onChange={() => handleToggleStatus(org)}
+                            checked={org.status}
+                            disabled={togglingId === org.id}
+                            onChange={() => void handleToggleStatus(org)}
                           />
                           <Chip
-                            label={org.status === "ACTIVE" ? "Activa" : "Inactiva"}
-                            color={org.status === "ACTIVE" ? "success" : "default"}
+                            label={org.status ? "Activa" : "Inactiva"}
+                            color={org.status ? "success" : "default"}
                             size="small"
                           />
                         </Box>
@@ -469,7 +579,9 @@ export default function SuperAdminHome() {
       {/* Dialog Crear / Editar */}
       <Dialog
         open={formOpen}
-        onClose={() => setFormOpen(false)}
+        onClose={() => {
+          if (!isSaving) setFormOpen(false);
+        }}
         fullWidth
         maxWidth="sm"
       >
@@ -483,84 +595,116 @@ export default function SuperAdminHome() {
                 fullWidth
                 required
                 label="Nombre de la organización"
+                placeholder="Ej. Clinica Leone"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
               />
             </Grid>
+
             <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField
-                fullWidth
-                label="Categoría / Rubro"
-                placeholder="Ej. Clínica médica, Odontología"
-                value={form.category}
-                onChange={(e) => setForm({ ...form, category: e.target.value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <FormControl fullWidth>
-                <InputLabel id="org-form-status-label">Estado</InputLabel>
+              <FormControl fullWidth required>
+                <InputLabel id="org-business-type-label">
+                  Tipo de negocio
+                </InputLabel>
                 <Select
-                  labelId="org-form-status-label"
-                  value={form.status}
-                  label="Estado"
+                  labelId="org-business-type-label"
+                  value={form.businessType}
+                  label="Tipo de negocio"
                   onChange={(e) =>
                     setForm({
                       ...form,
-                      status: e.target.value as "ACTIVE" | "INACTIVE",
+                      businessType: e.target.value as BusinessType,
                     })
                   }
                 >
-                  <MenuItem value="ACTIVE">Activa</MenuItem>
-                  <MenuItem value="INACTIVE">Inactiva</MenuItem>
+                  <MenuItem value="CLINIC">Clínica</MenuItem>
+                  <MenuItem value="INDEPENDENT">
+                    Independiente
+                  </MenuItem>
                 </Select>
               </FormControl>
             </Grid>
+
+            {editingOrg ? (
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControl fullWidth>
+                  <InputLabel id="org-status-label">Estado</InputLabel>
+                  <Select
+                    labelId="org-status-label"
+                    value={form.status ? "ACTIVE" : "INACTIVE"}
+                    label="Estado"
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        status: e.target.value === "ACTIVE",
+                      })
+                    }
+                  >
+                    <MenuItem value="ACTIVE">Activa</MenuItem>
+                    <MenuItem value="INACTIVE">Inactiva</MenuItem>
+                  </Select>
+                </FormControl>
+              </Grid>
+            ) : (
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <FormControl fullWidth required>
+                  <InputLabel id="org-role-label">Rol del usuario</InputLabel>
+                  <Select
+                    labelId="org-role-label"
+                    value={form.role}
+                    label="Rol del usuario"
+                    onChange={(e) =>
+                      setForm({ ...form, role: e.target.value })
+                    }
+                  >
+                    <MenuItem value="ADMIN">ADMIN</MenuItem>
+                  </Select>
+                </FormControl>
+              </Grid>
+            )}
+
             <Grid size={{ xs: 12 }}>
               <TextField
                 fullWidth
-                label="Dirección"
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField
-                fullWidth
-                label="Correo electrónico"
+                required={!editingOrg}
                 type="email"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                label="Usuario administrador (correo)"
+                placeholder="Ej. leone@gmail.com"
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
               />
             </Grid>
-            <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField
-                fullWidth
-                label="Teléfono"
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12 }}>
-              <TextField
-                fullWidth
-                label="Especialidades (separadas por coma)"
-                placeholder="Clínica Médica, Cardiología, Pediatría"
-                value={form.specialtiesText}
-                onChange={(e) =>
-                  setForm({ ...form, specialtiesText: e.target.value })
-                }
-              />
-            </Grid>
+
+            {!editingOrg && (
+              <Grid size={{ xs: 12 }}>
+                <TextField
+                  fullWidth
+                  required
+                  type="password"
+                  label="Contraseña"
+                  value={form.password}
+                  onChange={(e) =>
+                    setForm({ ...form, password: e.target.value })
+                  }
+                />
+              </Grid>
+            )}
           </Grid>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setFormOpen(false)}>Cancelar</Button>
+          <Button onClick={() => setFormOpen(false)} disabled={isSaving}>
+            Cancelar
+          </Button>
           <Button
             variant="contained"
-            onClick={handleSaveOrganization}
-            disabled={!form.name.trim()}
+            onClick={() => void handleSaveOrganization()}
+            disabled={isSaving || (editingOrg ? !isEditValid : !isCreateValid)}
           >
-            {editingOrg ? "Guardar cambios" : "Crear organización"}
+            {isSaving
+              ? "Guardando..."
+              : editingOrg
+              ? "Guardar cambios"
+              : "Crear organización"}
           </Button>
         </DialogActions>
       </Dialog>
@@ -568,7 +712,9 @@ export default function SuperAdminHome() {
       {/* Dialog Confirmar Eliminación */}
       <Dialog
         open={Boolean(orgToDelete)}
-        onClose={() => setOrgToDelete(null)}
+        onClose={() => {
+          if (!isDeleting) setOrgToDelete(null);
+        }}
         maxWidth="xs"
         fullWidth
       >
@@ -576,33 +722,36 @@ export default function SuperAdminHome() {
         <DialogContent>
           <Typography variant="body2" color="text.secondary">
             ¿Estás seguro de eliminar <strong>{orgToDelete?.name}</strong>? Esta
-            acción quitará la organización del listado.
+            acción no se puede deshacer.
           </Typography>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setOrgToDelete(null)}>Cancelar</Button>
+          <Button onClick={() => setOrgToDelete(null)} disabled={isDeleting}>
+            Cancelar
+          </Button>
           <Button
             variant="contained"
             color="error"
-            onClick={handleConfirmDelete}
+            onClick={() => void handleConfirmDelete()}
+            disabled={isDeleting}
           >
-            Eliminar
+            {isDeleting ? "Eliminando..." : "Eliminar"}
           </Button>
         </DialogActions>
       </Dialog>
 
       <Snackbar
         open={Boolean(snackbar)}
-        autoHideDuration={3000}
+        autoHideDuration={4000}
         onClose={() => setSnackbar(null)}
         anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
       >
         <Alert
           onClose={() => setSnackbar(null)}
-          severity="success"
+          severity={snackbar?.severity ?? "success"}
           variant="filled"
         >
-          {snackbar}
+          {snackbar?.message}
         </Alert>
       </Snackbar>
     </DashboardLayout>

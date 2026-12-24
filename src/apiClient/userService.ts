@@ -1,5 +1,5 @@
 import axios from "axios";
-import apiClient from "./appClient";
+import apiClient from "./apiClient";
 
 export const userService = {
     login: async (username: string, password: string): Promise<string> => {
